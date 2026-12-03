@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.hypothesis/
+
+# Run data (recordings get big; commit only the ones the demo needs)
+runs/*
+!runs/.gitkeep
+*.db
+checks/*.csv
+
+# Dashboard
+dashboard/node_modules/
+dashboard/dist/
+
+# Secrets
+.env
+
+# IMPORTANT: never ignore .kiro/ (hackathon rule)

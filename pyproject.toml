@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flatline"
+version = "0.0.1"
+description = "A heart monitor for AI training: catches the 1 slow GPU, says why, and fixes it when you approve."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+# torch is NOT listed on purpose: Kaggle and Modal already ship it, and
+# reinstalling it wastes minutes. Install it yourself on your laptop.
+dependencies = [
+    "nvidia-ml-py",
+    "psutil",
+    "requests",
+    "numpy",
+    "fastapi",
+    "uvicorn",
+    "wfdb",
+    "neurokit2",
+]
+
+[project.optional-dependencies]
+agent = ["strands-agents", "boto3", "mcp"]
+dev = ["pytest", "hypothesis"]
+
+[tool.setuptools.packages.find]
+include = ["flatline*"]
