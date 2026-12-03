@@ -7,12 +7,16 @@ data, plain linear layers.
 Kaggle (2 GPUs):     !torchrun --nproc_per_node=2 examples/train.py --steps 500
 Laptop (CPU only):   torchrun --nproc_per_node=4 examples/train.py --steps 50
 Resume after a stop: add --resume (picks up from the last checkpoint)
+Recordings:          runs/<run-id>/rank<N>.jsonl (turn off with --no-monitor)
 """
 
 import argparse
 import os
 import statistics
+import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # find flatline/ without installing
 
 import torch
 import torch.distributed as dist
@@ -21,7 +25,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 
 
 class NullMonitor:
-    """Placeholder until Step 2. The real monitor uses the same 4 calls."""
+    """Does nothing. Used with --no-monitor to measure Flatline's overhead."""
 
     def step_start(self): pass
     def forward_done(self): pass
@@ -41,6 +45,9 @@ def parse_args():
     p.add_argument("--resume", action="store_true")
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--warmup", type=int, default=10, help="steps left out of the step-time summary")
+    p.add_argument("--run-id", default="dev", help="recordings go to runs/<run-id>/")
+    p.add_argument("--out-dir", default="runs")
+    p.add_argument("--no-monitor", action="store_true", help="turn Flatline off (for the overhead test)")
     return p.parse_args()
 
 
@@ -103,7 +110,12 @@ def main():
         where = torch.cuda.get_device_name(device) if use_gpu else "CPU"
         print(f"Training on {world} x {where} | model {params:.1f}M params | batch {batch}/GPU | steps {start_step}->{args.steps}", flush=True)
 
-    monitor = NullMonitor()
+    if args.no_monitor:
+        monitor = NullMonitor()
+    else:
+        from flatline.monitor import Monitor
+        monitor = Monitor(args.run_id, rank, local_rank, device, out_dir=args.out_dir)
+        monitor.step = start_step
     step_times = []
 
     for step in range(start_step, args.steps):
@@ -133,6 +145,9 @@ def main():
             if rank == 0:
                 save_checkpoint(ckpt_path, model, opt, done)
             dist.barrier()
+
+    if hasattr(monitor, "close"):
+        monitor.close()
 
     # Per-rank summary: are step times flat?
     kept = step_times[args.warmup:] if len(step_times) > args.warmup else step_times
