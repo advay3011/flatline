@@ -1,0 +1,163 @@
+"""Flatline Step 1: the training job (the "patient").
+
+A small DDP training job that does the SAME work every step, so a healthy
+GPU's step times stay flat. The model and data don't matter: fake random
+data, plain linear layers.
+
+Kaggle (2 GPUs):     !torchrun --nproc_per_node=2 examples/train.py --steps 500
+Laptop (CPU only):   torchrun --nproc_per_node=4 examples/train.py --steps 50
+Resume after a stop: add --resume (picks up from the last checkpoint)
+"""
+
+import argparse
+import os
+import statistics
+import time
+
+import torch
+import torch.distributed as dist
+import torch.nn as nn
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+
+class NullMonitor:
+    """Placeholder until Step 2. The real monitor uses the same 4 calls."""
+
+    def step_start(self): pass
+    def forward_done(self): pass
+    def backward_done(self): pass
+    def beat(self): pass
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description="Flatline training job")
+    p.add_argument("--steps", type=int, default=500)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--width", type=int, default=None, help="layer width (default: 4096 on GPU, 256 on CPU)")
+    p.add_argument("--depth", type=int, default=None, help="number of layers (default: 6 on GPU, 4 on CPU)")
+    p.add_argument("--batch", type=int, default=None, help="batch per GPU (default: 512 on GPU, 64 on CPU)")
+    p.add_argument("--ckpt-every", type=int, default=100)
+    p.add_argument("--ckpt-dir", default="runs/checkpoints")
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--log-every", type=int, default=50)
+    p.add_argument("--warmup", type=int, default=10, help="steps left out of the step-time summary")
+    return p.parse_args()
+
+
+def build_model(width, depth):
+    layers = []
+    for _ in range(depth - 1):
+        layers += [nn.Linear(width, width), nn.ReLU()]
+    layers.append(nn.Linear(width, width))
+    return nn.Sequential(*layers)
+
+
+def save_checkpoint(path, model, opt, step):
+    tmp = path + ".tmp"
+    torch.save({"step": step, "model": model.module.state_dict(), "opt": opt.state_dict()}, tmp)
+    os.replace(tmp, path)  # atomic: a crash mid-save never leaves a broken checkpoint
+
+
+def main():
+    args = parse_args()
+
+    use_gpu = torch.cuda.is_available()
+    dist.init_process_group(backend="nccl" if use_gpu else "gloo")
+    rank, world = dist.get_rank(), dist.get_world_size()
+    local_rank = int(os.environ.get("LOCAL_RANK", 0))
+
+    if use_gpu:
+        torch.cuda.set_device(local_rank)
+        device = torch.device(f"cuda:{local_rank}")
+    else:
+        device = torch.device("cpu")
+
+    width = args.width or (4096 if use_gpu else 256)
+    depth = args.depth or (6 if use_gpu else 4)
+    batch = args.batch or (512 if use_gpu else 64)
+
+    # Same starting weights on every rank. Different fake data per rank, like real DDP.
+    torch.manual_seed(args.seed)
+    model = build_model(width, depth).to(device)
+    model = DDP(model, device_ids=[local_rank] if use_gpu else None)
+    opt = torch.optim.SGD(model.parameters(), lr=1e-3, momentum=0.9)
+    loss_fn = nn.MSELoss()
+
+    gen = torch.Generator(device="cpu").manual_seed(args.seed * 1000 + rank)
+    x = torch.randn(batch, width, generator=gen).to(device)
+    y = torch.randn(batch, width, generator=gen).to(device)
+
+    os.makedirs(args.ckpt_dir, exist_ok=True)
+    ckpt_path = os.path.join(args.ckpt_dir, "latest.pt")
+    start_step = 0
+    if args.resume and os.path.exists(ckpt_path):
+        state = torch.load(ckpt_path, map_location=device)
+        model.module.load_state_dict(state["model"])
+        opt.load_state_dict(state["opt"])
+        start_step = state["step"]
+        if rank == 0:
+            print(f"Resumed from checkpoint at step {start_step}", flush=True)
+
+    if rank == 0:
+        params = sum(p.numel() for p in model.parameters()) / 1e6
+        where = torch.cuda.get_device_name(device) if use_gpu else "CPU"
+        print(f"Training on {world} x {where} | model {params:.1f}M params | batch {batch}/GPU | steps {start_step}->{args.steps}", flush=True)
+
+    monitor = NullMonitor()
+    step_times = []
+
+    for step in range(start_step, args.steps):
+        t0 = time.perf_counter()
+        monitor.step_start()
+
+        out = model(x)                 # forward: make a guess
+        loss = loss_fn(out, y)
+        monitor.forward_done()
+
+        opt.zero_grad(set_to_none=True)
+        loss.backward()                # backward: figure out fixes (DDP syncs here)
+        monitor.backward_done()
+
+        opt.step()                     # update: apply fixes
+        if use_gpu:
+            torch.cuda.synchronize(device)
+        monitor.beat()                 # 1 heartbeat done
+        step_times.append(time.perf_counter() - t0)
+
+        done = step + 1
+        if rank == 0 and done % args.log_every == 0:
+            recent = step_times[-args.log_every:]
+            print(f"step {done:>5} | loss {loss.item():.4f} | median step {statistics.median(recent) * 1000:.1f} ms", flush=True)
+
+        if done % args.ckpt_every == 0 or done == args.steps:
+            if rank == 0:
+                save_checkpoint(ckpt_path, model, opt, done)
+            dist.barrier()
+
+    # Per-rank summary: are step times flat?
+    kept = step_times[args.warmup:] if len(step_times) > args.warmup else step_times
+    med = statistics.median(kept)
+    q = statistics.quantiles(kept, n=4)          # middle half of the steps
+    spread = (q[2] - q[0]) / med * 100           # ignores rare outliers
+    summary = torch.tensor([med, spread], device=device)
+    gathered = [torch.zeros_like(summary) for _ in range(world)]
+    dist.all_gather(gathered, summary)
+
+    if rank == 0:
+        print("\n===== STEP 1 SUMMARY =====")
+        for r, s in enumerate(gathered):
+            print(f"rank {r}: median step {s[0].item() * 1000:.1f} ms | spread (middle half) {s[1].item():.1f}%")
+        worst = max(s[1].item() for s in gathered)
+        print(f"Checkpoint saved to {ckpt_path}")
+        if not use_gpu:
+            print("RESULT: runs on CPU. CPU timing is noisy on a laptop, so judge flatness on Kaggle's GPUs")
+        elif worst < 10:
+            print("RESULT: step times are flat, ready for Step 2")
+        else:
+            print(f"RESULT: spread is {worst:.0f}%, higher than 10%. Send this to Claude")
+
+    dist.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()
