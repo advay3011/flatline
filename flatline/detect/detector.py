@@ -5,11 +5,15 @@ Reads the medical layer's NEWS2 scores (Step 5) and adds 3 rules:
   stand out: its NEWS2 total must beat every other GPU's by `margin` points
   all slow:  if every GPU looks sick at once, it's not 1 sick GPU, so no alarm
 Plus: no alarms in the first `warmup` steps. 1 alert per episode.
+Clue-only signals (a lower clock) can't fire an alarm alone: the GPU must also show a real problem.
+Found on real T4s: healthy GPUs' clocks bounce at the power cap, so clock alone gave false alarms.
 """
 
 from dataclasses import dataclass, field
 
 from flatline.medical import BANDS, analyze_run
+
+CLUE_ONLY = ("clock_drop",)  # explains why a GPU is slow, but isn't proof that it is slow
 
 
 @dataclass
@@ -37,6 +41,12 @@ def _alert(entry, rank, cfg, streak, n_gpus):
             "est_usd_per_hour": round(usd_per_hour, 2), "evidence": ev}
 
 
+def _sick(news):
+    """NEWS2 says alert AND at least 1 non-clue signal is above 0."""
+    real = any((v or 0) > 0 for k, v in news["scores"].items() if k not in CLUE_ONLY)
+    return news["alert"] and real
+
+
 def detect(recs, cfg: FlatlineConfig = None, analysis=None):
     """Returns the list of alerts for a recording. `analysis` lets callers reuse analyze_run output."""
     cfg = cfg or FlatlineConfig()
@@ -48,7 +58,7 @@ def detect(recs, cfg: FlatlineConfig = None, analysis=None):
             continue
         ranks = list(e["ranks"])
         totals = {r: e["ranks"][r]["news2"]["total"] for r in ranks}
-        sick_now = {r: e["ranks"][r]["news2"]["alert"] for r in ranks}
+        sick_now = {r: _sick(e["ranks"][r]["news2"]) for r in ranks}
         everyone = all(sick_now.values()) and len(ranks) > 1
         for r in ranks:
             others = [totals[p] for p in ranks if p != r]

@@ -67,5 +67,16 @@ def main():
               f"(est. ${x['est_usd_per_hour']}/hour at the example GPU price), NEWS2 {x['total']} {x['scores']}")
 
 
+    if full and kind != "none":
+        s0, s1 = label["start_step"], label["end_step"] + 19
+        false = [x for x in full if not (s0 <= x["step"] <= s1 and x["rank"] == label["rank"])]
+    else:
+        false = full
+    if false:
+        print("\nFull Flatline false alarms (step, GPU, % slower, scores):")
+        for x in false:
+            print(f"  step {x['step']:>4}  GPU {x['rank']}  {x['slower_pct']:>6}%  {x['scores']}")
+
+
 if __name__ == "__main__":
     main()
