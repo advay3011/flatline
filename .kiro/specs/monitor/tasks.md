@@ -6,5 +6,5 @@
 - [x] 4. Monitor with the 4 hooks, wired into train.py (`--run-id`, `--no-monitor`)
 - [x] 5. Unit tests: reasons decode, CPU monitor writes steps
 - [x] 6. CPU run: 2 workers record steps and readings
-- [ ] 7. Kaggle: 500 steps with monitor, every stat present on both GPUs
-- [ ] 8. Kaggle: overhead under 1% (500 steps with vs without `--no-monitor`)
+- [x] 7. Kaggle: 500 steps with monitor, every stat present on both GPUs
+- [ ] 8. Overhead under 1%: first test 1.8% but run-to-run noise ~2%. Fair A/B test (3 runs each, alternating) in Step 7

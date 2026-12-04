@@ -24,7 +24,10 @@ dependencies = [
 
 [project.optional-dependencies]
 agent = ["strands-agents", "boto3", "mcp"]
-dev = ["pytest", "hypothesis"]
+dev = ["pytest", "hypothesis", "httpx"]
+
+[project.scripts]
+flatline = "flatline.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["flatline*"]

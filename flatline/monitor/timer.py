@@ -17,12 +17,14 @@ class StepTimer:
         self.cuda = device.type == "cuda"
         self._marks = {}
         self._wall_start = 0.0
+        # Make the 4 CUDA events once and reuse them every step (train.py syncs each step, so it's safe)
+        self._events = {m: torch.cuda.Event(enable_timing=True) for m in self.MARKS} if self.cuda else {}
 
     def mark(self, name):
         if name == "start":
             self._wall_start = time.perf_counter()
         if self.cuda:
-            ev = torch.cuda.Event(enable_timing=True)
+            ev = self._events[name]
             ev.record()
             self._marks[name] = ev
         else:
