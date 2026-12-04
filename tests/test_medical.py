@@ -29,12 +29,12 @@ def test_news2_rules():
 
 
 def test_healthy_run_never_alarms():
-    res = analyze_run(make_run("none", seed=1), stride=5)
+    res = analyze_run(make_run("none", seed=1, spikes=False), stride=5)
     assert not any(e["ranks"][r]["news2"]["alert"] for e in res for r in e["ranks"])
 
 
 def test_slow_gpu_caught_on_the_right_gpu_within_20_steps():
-    res = analyze_run(make_run("slow", seed=2), stride=1)
+    res = analyze_run(make_run("slow", seed=2, spikes=False), stride=1)
     first = {r: next((e["step"] for e in res if e["ranks"][r]["news2"]["alert"]), None) for r in (0, 1)}
     assert first[1] is not None and 150 <= first[1] <= 170 and first[0] is None
 

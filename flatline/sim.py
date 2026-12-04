@@ -4,7 +4,10 @@ every number in results, the README or the video must come from real GPU runs.""
 import random
 
 
-def make_run(kind="none", world=2, steps=500, start=150, length=200, sick=1, seed=0, run="sim"):
+def make_run(kind="none", world=2, steps=500, start=150, length=200, sick=1, seed=0, run="sim",
+             spikes=True, all_slow=None):
+    """spikes: random 1-step hiccups and busy dips like the real Kaggle runs (the cause of false alarms).
+    all_slow: (first_step, last_step) where EVERY GPU slows together, like a checkpoint save."""
     rng = random.Random(seed)
     end = start + length - 1
     recs, t = [], 1000.0
@@ -23,6 +26,10 @@ def make_run(kind="none", world=2, steps=500, start=150, length=200, sick=1, see
                     f = f * 3.0 + rng.gauss(0, 1.5); c *= 1.6
                 elif kind == "cpu":
                     f += 7.0 + rng.gauss(0, 2.5)
+            if spikes and rng.random() < 0.03:
+                f += rng.uniform(5, 30)  # 1-step hiccup on 1 GPU
+            if all_slow and all_slow[0] <= n <= all_slow[1]:
+                f *= 1.8; c *= 1.8
             fwd[r], comp[r] = f, c
         sync = 30.0 + (20.0 if on and kind == "network" else 0.0)
         total = max(fwd[r] + comp[r] for r in range(world)) + sync + 13.6
@@ -36,6 +43,8 @@ def make_run(kind="none", world=2, steps=500, start=150, length=200, sick=1, see
                 s = on and r == sick
                 clock = 1410.0 + rng.gauss(0, 30)
                 busy, extra, own_cpu = 100.0, 679.0, 50.0 + rng.gauss(0, 3)
+                if spikes and rng.random() < 0.08:
+                    busy -= rng.uniform(3, 15)  # brief busy dips seen on real T4s
                 if s and kind == "contention":
                     clock, extra = 885.0, 4029.0
                 if s and kind == "overheat":

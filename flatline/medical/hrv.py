@@ -36,3 +36,21 @@ def neurokit_hrv(intervals_ms):
     return {"mean_ms": float(h["HRV_MeanNN"].iloc[0]) / scale,
             "sdnn_ms": float(h["HRV_SDNN"].iloc[0]) / scale,
             "rmssd_ms": float(h["HRV_RMSSD"].iloc[0]) / scale}
+
+
+def correct_ectopic(intervals_ms, k=4.0, max_share=0.15):
+    """Hospital HRV cleans out ectopic beats (single odd heartbeats) before computing stats.
+    Same here: if only a few steps in the window are far from the window's typical step,
+    treat them as hiccups and replace them with the median. Many odd steps = real choppiness, kept."""
+    x = np.asarray(intervals_ms, dtype=float).copy()
+    if len(x) < 5:
+        return x, 0
+    m = float(np.median(x))
+    mad = float(np.median(np.abs(x - m)))
+    limit = k * max(mad * 1.4826, 0.02 * m)  # 1.4826 x MAD ~ 1 standard deviation; floor at 2% of median
+    odd = np.abs(x - m) > limit
+    n_odd = int(odd.sum())
+    if 0 < n_odd <= max(1, int(max_share * len(x))):
+        x[odd] = m
+        return x, n_odd
+    return x, 0

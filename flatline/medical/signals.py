@@ -6,7 +6,7 @@ never to its own spec sheet.
 
 import statistics as st
 
-from .hrv import hand_hrv, neurokit_hrv
+from .hrv import correct_ectopic, hand_hrv, neurokit_hrv
 
 
 def _med(xs):
@@ -33,7 +33,9 @@ def window_signals(win_steps, win_gpu, use_neurokit=True):
         peer_bwd = _med([med_bwd[p] for p in peers])
         peer_clock = _med([clock[p] for p in peers])
         peer_busy = _med([busy[p] for p in peers])
-        hrv = neurokit_hrv(fwd[r]) if use_neurokit else hand_hrv(fwd[r])
+        beats, n_ectopic = correct_ectopic(fwd[r])
+        hrv = neurokit_hrv(beats) if use_neurokit else hand_hrv(beats)
+        hrv["ectopic_fixed"] = n_ectopic
         sig = {
             "lag": med_fwd[r] / peer_fwd if peer_fwd else None,
             "rmssd_pct": 100 * hrv["rmssd_ms"] / peer_fwd if peer_fwd else None,
@@ -45,7 +47,14 @@ def window_signals(win_steps, win_gpu, use_neurokit=True):
         gg = g[r]
         extra = [x["mem_used_mb"] - x["our_mem_mb"] for x in gg
                  if x.get("mem_used_mb") is not None and x.get("our_mem_mb") is not None]
+        recent = _med(fwd[r][-5:])
+        peer_recent = _med([_med(fwd[p][-5:]) for p in peers])
+        peer_recent_bwd = _med([_med([s["bwd_ms"] for s in win_steps[p][-5:]]) for p in peers])
+        own_recent_bwd = _med([s["bwd_ms"] for s in win_steps[r][-5:]])
         evidence = {
+            "recent_fwd_ms": recent, "recent_peer_fwd_ms": peer_recent,
+            "recent_lag": recent / peer_recent if recent and peer_recent else None,
+            "recent_wait_ms": max(0.0, peer_recent_bwd - own_recent_bwd) if peer_recent_bwd and own_recent_bwd else None,
             "fwd_ms": med_fwd[r], "peer_fwd_ms": peer_fwd, "bwd_ms": med_bwd[r], "total_ms": med_total[r],
             "clock_mhz": clock[r], "peer_clock_mhz": peer_clock, "busy_pct": busy[r], "peer_busy_pct": peer_busy,
             "temp_c": _med([x.get("temp_c") for x in gg]),
