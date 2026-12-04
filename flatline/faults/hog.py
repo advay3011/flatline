@@ -63,7 +63,8 @@ def main():
     else:
         import multiprocessing as mp
         cores = [int(c) for c in a.cores.split(",") if c != ""] or [0]
-        procs = [mp.Process(target=cpu_spin, args=(c,), daemon=True) for c in cores]
+        # 2 spinners per core, so the training process gets only about a third of its cores
+        procs = [mp.Process(target=cpu_spin, args=(c,), daemon=True) for c in cores for _ in range(2)]
         for p in procs:
             p.start()
         for p in procs:

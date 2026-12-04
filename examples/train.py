@@ -45,6 +45,8 @@ def parse_args():
     p.add_argument("--resume", action="store_true")
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--warmup", type=int, default=10, help="steps left out of the step-time summary")
+    p.add_argument("--data-ms", type=float, default=None,
+                   help="CPU work per step that stands in for real data loading (default: 10 on GPU, 0 on CPU)")
     p.add_argument("--run-id", default="dev", help="recordings go to runs/<run-id>/")
     p.add_argument("--out-dir", default="runs")
     p.add_argument("--no-monitor", action="store_true", help="turn Flatline off (for the overhead test)")
@@ -123,6 +125,16 @@ def main():
     opt = torch.optim.SGD(model.parameters(), lr=1e-3, momentum=0.9)
     loss_fn = nn.MSELoss()
 
+    # Simulated data loading: real training prepares every batch on the CPU, which is
+    # why a busy CPU slows real jobs down. Sized once so it takes about --data-ms here.
+    data_ms = args.data_ms if args.data_ms is not None else (10.0 if use_gpu else 0.0)
+    data_work = None
+    if data_ms > 0:
+        import numpy as np
+        probe = np.random.default_rng(rank).random(200_000)
+        t = time.perf_counter(); np.sort(probe); per = (time.perf_counter() - t) * 1000
+        data_work = np.random.default_rng(rank).random(max(10_000, int(200_000 * data_ms / max(per, 1e-3))))
+
     gen = torch.Generator(device="cpu").manual_seed(args.seed * 1000 + rank)
     x = torch.randn(batch, width, generator=gen).to(device)
     y = torch.randn(batch, width, generator=gen).to(device)
@@ -155,6 +167,8 @@ def main():
         t0 = time.perf_counter()
         monitor.step_start()
         injector.before_step(step + 1)   # Step 4: sick steps get their extra trouble here
+        if data_work is not None:
+            np.sort(data_work)           # "load and prepare the batch" on the CPU
 
         out = model(x)                 # forward: make a guess
         loss = loss_fn(out, y)
@@ -199,7 +213,9 @@ def main():
             print(f"rank {r}: median step {s[0].item() * 1000:.1f} ms | spread (middle half) {s[1].item():.1f}%")
         worst = max(s[1].item() for s in gathered)
         print(f"Checkpoint saved to {ckpt_path}")
-        if not use_gpu:
+        if plan.kind != "none":
+            print("RESULT: fault run, so the steps aren't meant to be flat. Use checks/step4_check.py")
+        elif not use_gpu:
             print("RESULT: runs on CPU. CPU timing is noisy on a laptop, so judge flatness on Kaggle's GPUs")
         elif worst < 10:
             print("RESULT: step times are flat, ready for Step 2")
