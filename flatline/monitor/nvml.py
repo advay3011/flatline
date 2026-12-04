@@ -62,6 +62,7 @@ class GpuSampler:
             except Exception:
                 self.handle = None
         psutil.cpu_percent(interval=None)  # first call primes the counter
+        psutil.cpu_percent(interval=None, percpu=True)
 
     def start(self):
         self._thread = threading.Thread(target=self._loop, daemon=True, name="flatline-sampler")
@@ -73,8 +74,12 @@ class GpuSampler:
             self._thread.join(timeout=5)
 
     def sample(self):
+        per_core = psutil.cpu_percent(interval=None, percpu=True)
+        mine = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else range(len(per_core))
+        mine = [c for c in mine if c < len(per_core)]
         rec = dict(self.base, type="gpu", t=round(time.time(), 3),
-                   cpu_pct=psutil.cpu_percent(interval=None))
+                   cpu_pct=round(sum(per_core) / len(per_core), 1),                      # whole machine
+                   own_cpu_pct=round(sum(per_core[c] for c in mine) / max(1, len(mine)), 1))  # this GPU's own cores
         h = self.handle
         if h is None:
             return rec
