@@ -48,6 +48,14 @@ def parse_args():
     p.add_argument("--run-id", default="dev", help="recordings go to runs/<run-id>/")
     p.add_argument("--out-dir", default="runs")
     p.add_argument("--no-monitor", action="store_true", help="turn Flatline off (for the overhead test)")
+    # Step 4: make 1 GPU sick on purpose
+    p.add_argument("--fault", default="none", choices=["none", "slow", "contention", "overheat", "cpu", "network"])
+    p.add_argument("--fault-rank", type=int, default=1, help="which GPU gets sick")
+    p.add_argument("--fault-start", type=int, default=200, help="first sick step")
+    p.add_argument("--fault-steps", type=int, default=200, help="how many steps it lasts")
+    p.add_argument("--severity", type=float, default=0.3, help="slow/network: extra time as a share of a step")
+    p.add_argument("--fault-seed", type=int, default=None, help="pick a random fault plan from this seed (overrides the above)")
+    p.add_argument("--pin-cpus", action="store_true", help="give each GPU its own CPU cores (on by default for --fault cpu)")
     return p.parse_args()
 
 
@@ -87,6 +95,31 @@ def main():
     torch.manual_seed(args.seed)
     model = build_model(width, depth).to(device)
     model = DDP(model, device_ids=[local_rank] if use_gpu else None)
+
+    # ---- Step 4: fault plan + answer key -------------------------------
+    from flatline.faults import FaultPlan, Injector, make_schedule, split_cores, write_labels
+    if args.fault_seed is not None:
+        kinds = ("slow", "contention", "overheat", "cpu", "network") if use_gpu else ("slow", "cpu", "network")
+        plan = make_schedule(args.fault_seed, world, args.steps, kinds=kinds)
+    else:
+        plan = FaultPlan(args.fault, args.fault_rank, args.fault_start, args.fault_steps,
+                         args.severity if args.fault in ("slow", "network") else 0.0)
+    if plan.kind != "none" and plan.rank >= world:
+        raise SystemExit(f"--fault-rank {plan.rank} doesn't exist with {world} GPUs")
+    my_cores = []
+    if args.pin_cpus or plan.kind == "cpu":
+        my_cores = split_cores(local_rank, int(os.environ.get("LOCAL_WORLD_SIZE", world)))
+        if my_cores:
+            os.sched_setaffinity(0, set(my_cores))
+    injector = Injector(plan, rank, local_rank, device, my_cores)
+    if plan.kind == "network":
+        n_buckets = max(1, sum(p.numel() * p.element_size() for p in model.parameters()) // (25 * 2**20))
+        model.register_comm_hook(state=None, hook=injector.comm_hook(n_buckets))
+    if rank == 0 and not args.no_monitor:
+        write_labels(os.path.join(args.out_dir, args.run_id, "labels.json"), plan, args.run_id, world, args.steps)
+    if rank == 0 and plan.kind != "none":
+        print(f"Fault plan: {plan.kind} on GPU {plan.rank}, steps {plan.start_step} to {plan.end_step}"
+              + (f", severity {plan.severity:.0%}" if plan.severity else ""), flush=True)
     opt = torch.optim.SGD(model.parameters(), lr=1e-3, momentum=0.9)
     loss_fn = nn.MSELoss()
 
@@ -114,13 +147,14 @@ def main():
         monitor = NullMonitor()
     else:
         from flatline.monitor import Monitor
-        monitor = Monitor(args.run_id, rank, local_rank, device, out_dir=args.out_dir)
+        monitor = Monitor(args.run_id, rank, local_rank, device, out_dir=args.out_dir, append=args.resume)
         monitor.step = start_step
     step_times = []
 
     for step in range(start_step, args.steps):
         t0 = time.perf_counter()
         monitor.step_start()
+        injector.before_step(step + 1)   # Step 4: sick steps get their extra trouble here
 
         out = model(x)                 # forward: make a guess
         loss = loss_fn(out, y)
@@ -146,6 +180,7 @@ def main():
                 save_checkpoint(ckpt_path, model, opt, done)
             dist.barrier()
 
+    injector.close()
     if hasattr(monitor, "close"):
         monitor.close()
 

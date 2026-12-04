@@ -12,10 +12,10 @@ from .timer import StepTimer
 
 
 class Monitor:
-    def __init__(self, run_id, rank, local_rank, device, out_dir="runs", collector_url=None):
+    def __init__(self, run_id, rank, local_rank, device, out_dir="runs", collector_url=None, append=False):
         self.base = {"run": run_id, "rank": rank, "gpu": local_rank}
         path = os.path.join(out_dir, run_id, f"rank{rank}.jsonl")
-        self.sender = Sender(path, collector_url or os.environ.get("FLATLINE_COLLECTOR"))
+        self.sender = Sender(path, collector_url or os.environ.get("FLATLINE_COLLECTOR"), append=append)
         self.timer = StepTimer(device)
         self.sampler = GpuSampler(device, self.sender.put, self.base)
         self.sampler.start()

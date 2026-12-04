@@ -11,12 +11,12 @@ import threading
 
 
 class Sender:
-    def __init__(self, path, collector_url=None, interval=1.0):
+    def __init__(self, path, collector_url=None, interval=1.0, append=False):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self.path, self.url, self.interval = path, collector_url, interval
         self._q = queue.SimpleQueue()
         self._stop = threading.Event()
-        self._file = open(path, "a", buffering=1)
+        self._file = open(path, "a" if append else "w", buffering=1)  # new run = fresh file
         self._thread = threading.Thread(target=self._loop, daemon=True, name="flatline-sender")
         self._thread.start()
         self.sent = 0

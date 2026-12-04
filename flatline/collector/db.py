@@ -9,7 +9,7 @@ GPU_COLS = ["run", "rank", "gpu", "t", "temp_c", "sm_clock_mhz", "max_sm_clock_m
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS steps ({", ".join(STEP_COLS)}, PRIMARY KEY (run, rank, step));
-CREATE TABLE IF NOT EXISTS gpu_stats ({", ".join(GPU_COLS)});
+CREATE TABLE IF NOT EXISTS gpu_stats ({", ".join(GPU_COLS)}, PRIMARY KEY (run, rank, t));
 CREATE INDEX IF NOT EXISTS gpu_run_rank_t ON gpu_stats (run, rank, t);
 """
 
@@ -34,7 +34,7 @@ class DB:
         with self.conn:
             # OR REPLACE: a replayed or re-sent step overwrites itself instead of duplicating
             self.conn.executemany(f"INSERT OR REPLACE INTO steps VALUES ({','.join('?' * len(STEP_COLS))})", steps)
-            self.conn.executemany(f"INSERT INTO gpu_stats VALUES ({','.join('?' * len(GPU_COLS))})", gpus)
+            self.conn.executemany(f"INSERT OR REPLACE INTO gpu_stats VALUES ({','.join('?' * len(GPU_COLS))})", gpus)
         return len(steps) + len(gpus)
 
     def runs(self):

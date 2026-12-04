@@ -4,6 +4,10 @@ Kaggle:  !python checks/step2_summary.py --run-id step2
 """
 
 import argparse
+import os as _os
+import sys
+
+sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # find flatline/ without installing
 import glob
 import json
 import os

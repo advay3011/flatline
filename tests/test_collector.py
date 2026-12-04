@@ -25,7 +25,7 @@ def test_insert_and_no_duplicate_steps(tmp_path):
     db = DB(str(tmp_path / "f.db"))
     recs = load_recording(fake_recording(tmp_path))
     db.insert(recs)
-    db.insert([r for r in recs if r["type"] == "step"])  # re-sent steps must not duplicate
+    db.insert(recs)  # re-sent steps and GPU readings must not duplicate
     assert db.counts("r1") == {"steps": 40, "gpu_readings": 6, "ranks": 2}
     assert db.gpu_stats("r1")[0]["reasons"] == ["power_cap"]
 
