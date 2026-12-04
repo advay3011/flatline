@@ -131,9 +131,20 @@ def main():
     data_work = None
     if data_ms > 0:
         import numpy as np
-        probe = np.random.default_rng(rank).random(200_000)
-        t = time.perf_counter(); np.sort(probe); per = (time.perf_counter() - t) * 1000
-        data_work = np.random.default_rng(rank).random(max(10_000, int(200_000 * data_ms / max(per, 1e-3))))
+
+        def time_sort(arr, tries=5):
+            np.sort(arr)  # warm-up: the first run is always slower
+            best = float("inf")
+            for _ in range(tries):
+                t = time.perf_counter(); np.sort(arr); best = min(best, time.perf_counter() - t)
+            return best * 1000
+
+        n = 200_000
+        for _ in range(3):  # resize until 1 sort takes about data_ms
+            probe = np.random.default_rng(rank).random(n)
+            n = max(10_000, int(n * data_ms / max(time_sort(probe), 1e-3)))
+        data_work = np.random.default_rng(rank).random(n)
+        measured_data_ms = time_sort(data_work)
 
     gen = torch.Generator(device="cpu").manual_seed(args.seed * 1000 + rank)
     x = torch.randn(batch, width, generator=gen).to(device)
@@ -154,6 +165,8 @@ def main():
         params = sum(p.numel() for p in model.parameters()) / 1e6
         where = torch.cuda.get_device_name(device) if use_gpu else "CPU"
         print(f"Training on {world} x {where} | model {params:.1f}M params | batch {batch}/GPU | steps {start_step}->{args.steps}", flush=True)
+        if data_work is not None:
+            print(f"Simulated data loading: {measured_data_ms:.1f} ms of CPU work per step", flush=True)
 
     if args.no_monitor:
         monitor = NullMonitor()
